@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Node（Phase 2 以降の frontend 用）
+node_modules/
+
+# 実ライブラリ由来のデータは絶対にコミットしない（パス一覧は個人情報にあたる）
+*.sqlite3
+*.sqlite3-*
+*.db
+*.log
+logs/
+.env
+.env.*
+config.local.*
+
+# 音源ファイルの誤コミット防止。テスト fixture はテスト中に tmp_path へ生成する
+*.mp3
+*.aif
+*.aiff
+*.wav
+*.m4a
+*.flac
+*.wma
+
+# OS
+.DS_Store
+._*
