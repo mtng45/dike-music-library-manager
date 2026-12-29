@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from dmlm.scanner.preflight import PreflightResult, check_root
+from dmlm.scanner.service import run_scan
+from dmlm.scanner.walker import ScanErrorEvent, WalkEvent, walk
+from dmlm.storage import db
+
+
+def fixed_clock() -> str:
+    return "2026-12-29T00:00:00+00:00"
+
+
+def test_completed_scan_is_summarized(conn: sqlite3.Connection, library: Path) -> None:
+    out = run_scan(conn, "ssd", library, clock=fixed_clock)
+    assert out.status == "completed"
+
+    run = db.latest_completed_run(conn, "ssd")
+    assert run is not None
+    s = db.summarize(conn, run)
+    assert s.audio_files == 6
+    assert s.audio_bytes == 100 + 150 + 500 + 400 + 800 + 250
+    assert s.audio_by_extension == {"aif": 1, "aiff": 1, "m4a": 1, "mp3": 2, "wav": 1}
+    assert s.other_files == 2  # cover.jpg, README
+    assert s.excluded == {"apple_double": 1, "hidden": 1, "nas_system": 2}
+    assert s.error_count == 0
+
+
+def test_preflight_failure_records_failed_run_without_entries(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    out = run_scan(conn, "ssd", tmp_path / "missing", clock=fixed_clock)
+    assert out.status == "failed"
+    assert out.message and "preflight failed" in out.message
+    assert db.latest_completed_run(conn, "ssd") is None
+    n = conn.execute("SELECT COUNT(*) FROM scan_entries").fetchone()[0]
+    assert n == 0
+
+
+def test_failed_scan_does_not_replace_last_completed(
+    conn: sqlite3.Connection, library: Path, tmp_path: Path
+) -> None:
+    """未接続時のスキャン失敗で、前回の完了結果が「最新」から外れないこと。"""
+    first = run_scan(conn, "ssd", library, clock=fixed_clock)
+    run_scan(conn, "ssd", tmp_path / "unplugged", clock=fixed_clock)
+    latest = db.latest_completed_run(conn, "ssd")
+    assert latest is not None and latest.id == first.scan_id
+
+
+def test_volume_lost_during_scan_is_not_trusted(conn: sqlite3.Connection, library: Path) -> None:
+    calls = iter([True, False])
+
+    def flaky(root: Path) -> PreflightResult:
+        ok = next(calls)
+        base = check_root(root)
+        return base if ok else PreflightResult(False, base.root, None, ("volume disappeared",))
+
+    out = run_scan(conn, "ssd", library, clock=fixed_clock, preflight=flaky)
+    assert out.status == "failed"
+    assert out.message and "volume disappeared" in out.message
+
+
+def test_root_unreadable_is_not_completed(conn: sqlite3.Connection, library: Path) -> None:
+    def broken(_root: str) -> Iterator[WalkEvent]:
+        yield ScanErrorEvent("", 13, "Permission denied")
+
+    out = run_scan(conn, "ssd", library, clock=fixed_clock, walker=broken)
+    assert out.status == "failed"
+
+
+def test_partial_errors_still_complete(conn: sqlite3.Connection, library: Path) -> None:
+    def some_errors(root: str) -> Iterator[WalkEvent]:
+        yield from walk(root)
+        yield ScanErrorEvent("Artist B", 13, "Permission denied")
+
+    out = run_scan(conn, "ssd", library, clock=fixed_clock, walker=some_errors)
+    assert (out.status, out.errors) == ("completed", 1)
+
+
+def test_unexpected_exception_marks_failed_and_reraises(
+    conn: sqlite3.Connection, library: Path
+) -> None:
+    def explode(_root: str) -> Iterator[WalkEvent]:
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    with pytest.raises(RuntimeError):
+        run_scan(conn, "ssd", library, clock=fixed_clock, walker=explode)
+    (status, msg) = conn.execute("SELECT status, error_message FROM scan_runs").fetchone()
+    assert status == "failed" and "boom" in msg
+
+
+def test_stale_running_run_is_aborted(conn: sqlite3.Connection, library: Path) -> None:
+    root_id = db.upsert_root(conn, "ssd", str(library), fixed_clock())
+    stale = db.start_run(conn, root_id, str(library), fixed_clock())
+    run_scan(conn, "ssd", library, clock=fixed_clock)
+    status = conn.execute("SELECT status FROM scan_runs WHERE id = ?", (stale,)).fetchone()[0]
+    assert status == "aborted"
+
+
+def test_batches_larger_than_batch_size(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("dmlm.scanner.service.BATCH_SIZE", 3)
+    lib = tmp_path / "many"
+    lib.mkdir()
+    for i in range(10):
+        (lib / f"{i:02}.mp3").write_bytes(b"1")
+    out = run_scan(conn, "ssd", lib, clock=fixed_clock)
+    assert out.entries == 10
