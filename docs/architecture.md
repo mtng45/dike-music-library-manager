@@ -70,6 +70,8 @@ start ─▶ running ─┬─ preflight NG ────────────
 
 - `127.0.0.1` に固定バインド、`TrustedHostMiddleware` で Host を `localhost` / `127.0.0.1` に限定（DNS rebinding 対策）。
 - スキャンの起動は CLI のみ。ブラウザから実ファイル操作を起動する経路を持たない。
+- DB 接続はエンドポイント関数内で開閉する（`Depends` で渡さない）。FastAPI は同期の依存性と本体を別スレッドで実行しうるため、
+  SQLite の `check_same_thread` に抵触する。検査自体は無効化せず、接続共有の誤りを検出できる状態を保つ。
 
 ## 未解決事項
 

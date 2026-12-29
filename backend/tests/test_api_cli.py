@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -78,3 +79,21 @@ def test_cli_relative_root_is_recorded_as_absolute(
     main(["--db", str(db_path), "summary", "--label", "ssd", "--json"])
     root_path = json.loads(capsys.readouterr().out)["run"]["root_path"]
     assert Path(root_path).is_absolute()
+
+
+def test_api_handles_concurrent_requests(db_path: Path, library: Path) -> None:
+    """接続の生成・クエリ・クローズが別スレッドに分かれると ProgrammingError になる（PR #1 指摘）。
+
+    FastAPI は同期の依存性とエンドポイントを別々のスレッドプール呼び出しで実行するため、
+    並行リクエストを流すとスレッドがずれる。修正前は 400 件中ほぼ全件が失敗していた。
+    """
+    main(["--db", str(db_path), "scan", "--label", "ssd", "--root", str(library)])
+    client = _client(db_path)
+
+    def call(path: str) -> int:
+        return client.get(path).status_code
+
+    paths = ["/api/roots/ssd/summary", "/api/runs"] * 100
+    with client, ThreadPoolExecutor(max_workers=16) as pool:
+        codes = list(pool.map(call, paths))
+    assert codes == [200] * len(paths)
