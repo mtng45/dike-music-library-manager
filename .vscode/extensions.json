@@ -1,0 +1,8 @@
+{
+  // settings.json が前提にしている拡張機能。開いたときに VS Code がインストールを提案する
+  "recommendations": [
+    "ms-python.python",
+    "ms-python.vscode-pylance",
+    "charliermarsh.ruff"
+  ]
+}
