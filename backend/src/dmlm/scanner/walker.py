@@ -57,6 +57,18 @@ class ScanErrorEvent:
 WalkEvent = FileObserved | ScanErrorEvent
 
 
+@dataclass(frozen=True, slots=True)
+class DirIdentity:
+    """ディレクトリの実体を識別する (st_dev, st_ino)。パス名が同じでも実体が違えば別物。"""
+
+    dev: int
+    ino: int
+
+    @classmethod
+    def of(cls, st: os.stat_result) -> DirIdentity:
+        return cls(st.st_dev, st.st_ino)
+
+
 def _rel(parent: str, name: str) -> str:
     return name if parent == "" else str(PurePosixPath(parent) / name)
 
@@ -83,6 +95,7 @@ def _excluded(
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 CHANGED_DURING_SCAN = "directory changed during scan; not traversed"
+ROOT_CHANGED_AFTER_PREFLIGHT = "root changed after preflight; not traversed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +190,7 @@ def _enter(stack: list[_Frame], fd: int, rel_dir: str) -> Iterator[WalkEvent]:
     yield from events
 
 
-def walk(root: str) -> Iterator[WalkEvent]:
+def walk(root: str, expected: DirIdentity | None = None) -> Iterator[WalkEvent]:
     """root 配下を深さ優先・名前順で走査する。
 
     - 再帰ではなく明示スタックを使う: 深い階層で RecursionError にならないように
@@ -185,12 +198,26 @@ def walk(root: str) -> Iterator[WalkEvent]:
     - 個々の失敗はイベントとして返し走査は継続する。中断判断は呼び出し側に委ねる
     - ルート自体もリンク非追従で開く。preflight 後にリンクへすり替えられた場合は
       rel_path="" のエラーになり、service がスキャンを failed にする
+    - expected（preflight が確認したルートの実体）を渡すと、開いたルートを fstat して照合する。
+      preflight と walk の間に別ディレクトリ（未接続時の空ディレクトリ等）へ差し替えられても、
+      確認していない実体を走査しない。子ディレクトリの照合と同じ考え方をルートにも適用する
     """
     try:
         root_fd = os.open(root, _DIR_FLAGS)
     except OSError as exc:
         yield _error("", exc)
         return
+    if expected is not None:
+        try:
+            actual = DirIdentity.of(os.fstat(root_fd))
+        except OSError as exc:
+            os.close(root_fd)
+            yield _error("", exc)
+            return
+        if actual != expected:
+            os.close(root_fd)
+            yield ScanErrorEvent(rel_path="", errno=None, message=ROOT_CHANGED_AFTER_PREFLIGHT)
+            return
 
     stack: list[_Frame] = []
     try:

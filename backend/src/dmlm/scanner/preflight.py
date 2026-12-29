@@ -12,6 +12,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dmlm.scanner.walker import DirIdentity
+
 VOLUMES_DIR = Path("/Volumes")
 
 
@@ -21,6 +23,8 @@ class PreflightResult:
     root: Path
     mount_point: Path | None
     problems: tuple[str, ...]
+    # 確認できたルートの実体。walker と終了時チェックで「同じものか」を照合するために渡す
+    identity: DirIdentity | None = None
 
 
 def mount_point_for(root: Path, volumes_dir: Path = VOLUMES_DIR) -> Path | None:
@@ -68,4 +72,17 @@ def check_root(
         elif not problems and os.stat(real).st_dev != os.stat(mount).st_dev:  # noqa: PTH116
             problems.append("root is not on the expected volume")
 
-    return PreflightResult(ok=not problems, root=real, mount_point=mount, problems=tuple(problems))
+    identity: DirIdentity | None = None
+    if not problems:
+        try:
+            # real は解決済みなので lstat で十分（最後の要素がリンクなら上で拒否済み）
+            identity = DirIdentity.of(os.lstat(real))
+        except OSError as exc:  # is_dir() 確認直後に消えた場合など
+            problems.append(f"root disappeared during preflight: {exc.strerror or exc}")
+    return PreflightResult(
+        ok=not problems,
+        root=real,
+        mount_point=mount,
+        problems=tuple(problems),
+        identity=identity,
+    )

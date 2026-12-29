@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 
 from dmlm.scanner.rules import EntryKind, ExcludeReason
-from dmlm.scanner.walker import FileObserved, ScanErrorEvent, WalkEvent, walk
+from dmlm.scanner.walker import (
+    ROOT_CHANGED_AFTER_PREFLIGHT,
+    DirIdentity,
+    FileObserved,
+    ScanErrorEvent,
+    WalkEvent,
+    walk,
+)
 
 
 def _files(root: Path) -> dict[str, FileObserved]:
@@ -165,3 +172,20 @@ def test_open_fds_are_bounded_by_depth_not_sibling_count(tmp_path: Path) -> None
     for _ in walk(str(wide)):
         peak = max(peak, _open_fd_count() - before)
     assert peak <= 4  # ルート + artist + album（+ 余裕 1）
+
+
+# ---- preflight で確認したルート実体との照合 ----------------------------------------
+
+
+def test_walk_refuses_root_that_differs_from_expected(library: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    st = other.stat()
+    events = list(walk(str(library), DirIdentity(st.st_dev, st.st_ino)))
+    assert events == [ScanErrorEvent("", None, ROOT_CHANGED_AFTER_PREFLIGHT)]
+
+
+def test_walk_proceeds_when_root_matches_expected(library: Path) -> None:
+    st = library.stat()
+    with_check = list(walk(str(library), DirIdentity(st.st_dev, st.st_ino)))
+    assert with_check == list(walk(str(library)))

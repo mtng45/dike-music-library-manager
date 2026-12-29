@@ -8,7 +8,7 @@ import pytest
 
 from dmlm.scanner.preflight import PreflightResult, check_root
 from dmlm.scanner.service import run_scan
-from dmlm.scanner.walker import ScanErrorEvent, WalkEvent, walk
+from dmlm.scanner.walker import DirIdentity, ScanErrorEvent, WalkEvent, walk
 from dmlm.storage import db
 
 
@@ -66,7 +66,7 @@ def test_volume_lost_during_scan_is_not_trusted(conn: sqlite3.Connection, librar
 
 
 def test_root_unreadable_is_not_completed(conn: sqlite3.Connection, library: Path) -> None:
-    def broken(_root: str) -> Iterator[WalkEvent]:
+    def broken(_root: str, _expected: DirIdentity | None) -> Iterator[WalkEvent]:
         yield ScanErrorEvent("", 13, "Permission denied")
 
     out = run_scan(conn, "ssd", library, clock=fixed_clock, walker=broken)
@@ -74,8 +74,8 @@ def test_root_unreadable_is_not_completed(conn: sqlite3.Connection, library: Pat
 
 
 def test_partial_errors_still_complete(conn: sqlite3.Connection, library: Path) -> None:
-    def some_errors(root: str) -> Iterator[WalkEvent]:
-        yield from walk(root)
+    def some_errors(root: str, expected: DirIdentity | None) -> Iterator[WalkEvent]:
+        yield from walk(root, expected)
         yield ScanErrorEvent("Artist B", 13, "Permission denied")
 
     out = run_scan(conn, "ssd", library, clock=fixed_clock, walker=some_errors)
@@ -85,7 +85,7 @@ def test_partial_errors_still_complete(conn: sqlite3.Connection, library: Path) 
 def test_unexpected_exception_marks_failed_and_reraises(
     conn: sqlite3.Connection, library: Path
 ) -> None:
-    def explode(_root: str) -> Iterator[WalkEvent]:
+    def explode(_root: str, _expected: DirIdentity | None) -> Iterator[WalkEvent]:
         raise RuntimeError("boom")
         yield  # pragma: no cover
 
@@ -131,4 +131,46 @@ def test_stale_volume_via_symlink_never_becomes_completed_empty_scan(
         preflight=lambda r: check_root(r, volumes_dir=fake_volumes),
     )
     assert out.status == "failed"
+    assert db.latest_completed_run(conn, "ssd") is None
+
+
+# ---- ルートの差し替え（preflight と walker の間 / 走査中） --------------------------
+
+
+def _replace_with_empty_dir(library: Path, tmp_path: Path) -> None:
+    """同じパスに空ディレクトリを置く。SSD 未接続時に残る空ディレクトリと同じ状況。"""
+    library.rename(tmp_path / "moved-away")
+    library.mkdir()
+
+
+def test_root_replaced_between_preflight_and_walk_is_not_completed(
+    conn: sqlite3.Connection, library: Path, tmp_path: Path
+) -> None:
+    calls = 0
+
+    def swap_after_first_check(root: Path) -> PreflightResult:
+        nonlocal calls
+        result = check_root(root)
+        calls += 1
+        if calls == 1:
+            _replace_with_empty_dir(library, tmp_path)
+        return result
+
+    out = run_scan(conn, "ssd", library, clock=fixed_clock, preflight=swap_after_first_check)
+    assert out.status == "failed"
+    assert out.message and "root changed after preflight" in out.message
+    assert out.entries == 0
+    assert db.latest_completed_run(conn, "ssd") is None
+
+
+def test_root_replaced_during_walk_is_not_completed(
+    conn: sqlite3.Connection, library: Path, tmp_path: Path
+) -> None:
+    def walk_then_swap(root: str, expected: DirIdentity | None) -> Iterator[WalkEvent]:
+        yield from walk(root, expected)
+        _replace_with_empty_dir(library, tmp_path)
+
+    out = run_scan(conn, "ssd", library, clock=fixed_clock, walker=walk_then_swap)
+    assert out.status == "failed"
+    assert out.message and "root changed during scan" in out.message
     assert db.latest_completed_run(conn, "ssd") is None

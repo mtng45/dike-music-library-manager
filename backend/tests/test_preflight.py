@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from dmlm.scanner.preflight import check_root, mount_point_for
+from dmlm.scanner.walker import DirIdentity
 
 
 def test_mount_point_for() -> None:
@@ -80,3 +81,15 @@ def test_root_symlink_is_still_rejected_even_if_target_is_mounted(tmp_path: Path
     r = check_root(link, volumes_dir=Path("/"), require_mount=False)
     assert not r.ok
     assert any("symlink" in p for p in r.problems)
+
+
+# ---- ルート実体の記録（walker・終了時チェックでの照合用） ---------------------------
+
+
+def test_identity_is_recorded_for_valid_root(library: Path) -> None:
+    st = library.stat()
+    assert check_root(library).identity == DirIdentity(st.st_dev, st.st_ino)
+
+
+def test_identity_is_none_when_preflight_fails(tmp_path: Path) -> None:
+    assert check_root(tmp_path / "missing").identity is None

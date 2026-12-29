@@ -15,14 +15,15 @@ from itertools import islice
 from pathlib import Path
 
 from dmlm.scanner.preflight import PreflightResult, check_root
-from dmlm.scanner.walker import FileObserved, ScanErrorEvent, WalkEvent, walk
+from dmlm.scanner.walker import DirIdentity, FileObserved, ScanErrorEvent, WalkEvent, walk
 from dmlm.storage import db
 
 BATCH_SIZE = 1000
 
 Clock = Callable[[], str]
 Preflight = Callable[[Path], PreflightResult]
-Walker = Callable[[str], Iterable[WalkEvent]]
+# 第2引数は preflight が確認したルートの実体。walker はこれと照合してから走査する
+Walker = Callable[[str, DirIdentity | None], Iterable[WalkEvent]]
 
 
 def utc_now() -> str:
@@ -42,6 +43,21 @@ def _batched(events: Iterable[WalkEvent], size: int) -> Iterator[list[WalkEvent]
     it = iter(events)
     while batch := list(islice(it, size)):
         yield batch
+
+
+def _untrusted_reason(
+    root_error: str | None, pre: PreflightResult, post: PreflightResult
+) -> str | None:
+    """スキャン結果を completed として信頼できない理由。信頼できるなら None。"""
+    if root_error is not None:
+        return f"root directory not traversed: {root_error}"
+    if not post.ok:
+        return "; ".join(post.problems)
+    # walker がルートを開いた後にパスごと差し替えられた場合、走査した実体と
+    # 今そのパスにある実体が違う。どちらが「本物」か判断できないので信頼しない
+    if post.identity != pre.identity:
+        return "root changed during scan"
+    return None
 
 
 def run_scan(
@@ -69,25 +85,26 @@ def run_scan(
         return ScanOutcome(scan_id, "failed", 0, 0, msg)
 
     n_entries = n_errors = 0
-    root_unreadable = False
+    root_error: str | None = None
     try:
-        for batch in _batched(walker(str(pre.root)), BATCH_SIZE):
+        for batch in _batched(walker(str(pre.root), pre.identity), BATCH_SIZE):
             files = [e for e in batch if isinstance(e, FileObserved)]
             errors = [e for e in batch if isinstance(e, ScanErrorEvent)]
             db.insert_entries(conn, scan_id, files)
             db.insert_errors(conn, scan_id, errors)
             n_entries += len(files)
             n_errors += len(errors)
-            # ルート直下が読めない = 中身を何も信頼できないので完了扱いにしない
-            root_unreadable = root_unreadable or any(e.rel_path == "" for e in errors)
+            # ルート直下が読めない・照合に失敗した = 中身を何も信頼できないので完了扱いにしない
+            if root_error is None:
+                root_error = next((e.message for e in errors if e.rel_path == ""), None)
     except Exception as exc:  # 予期しない失敗も必ず failed として記録してから再送出
         db.finish_run(conn, scan_id, "failed", clock(), f"{type(exc).__name__}: {exc}")
         raise
 
-    # 走査中にボリュームが外れた可能性があるため、終了時にもう一度確認する
+    # 走査中にボリュームが外れた・ルートが差し替えられた可能性があるため、終了時にも確認する
     post = preflight(root)
-    if root_unreadable or not post.ok:
-        reason = "root directory unreadable" if root_unreadable else "; ".join(post.problems)
+    reason = _untrusted_reason(root_error, pre, post)
+    if reason is not None:
         msg = f"scan not trusted: {reason}"
         db.finish_run(conn, scan_id, "failed", clock(), msg)
         return ScanOutcome(scan_id, "failed", n_entries, n_errors, msg)
