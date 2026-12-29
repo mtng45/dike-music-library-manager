@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from dmlm.config import UnsafeDbPathError, resolve_db_path, validate_db_path
-from dmlm.scanner.service import run_scan
+from dmlm.scanner.service import ScanInProgressError, run_scan
 from dmlm.storage import db
 
 
@@ -32,6 +32,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     conn = db.connect(db_path)
     try:
         outcome = run_scan(conn, args.label, root)
+    except ScanInProgressError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        # 3 = 実行中で拒否。failed(2) と区別し、定期実行で「重複起動」を判別できるように
+        return 3
     finally:
         conn.close()
     print(

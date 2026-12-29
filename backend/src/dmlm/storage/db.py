@@ -57,8 +57,22 @@ def upsert_root(conn: sqlite3.Connection, label: str, path: str, now: str) -> in
 # ---- scan runs -----------------------------------------------------------
 
 
+def database_dir(conn: sqlite3.Connection) -> Path:
+    """接続している DB ファイルのディレクトリ。ロックファイルの置き場所に使う。"""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    if row is None or not row["file"]:
+        # メモリ DB ではプロセス間で共有するものが無く、ロックの置き場所も決まらない
+        raise RuntimeError("scan requires a file-backed database")
+    return Path(row["file"]).parent
+
+
 def abort_stale_runs(conn: sqlite3.Connection, root_id: int, now: str) -> int:
-    """前回プロセスが落ちて running のまま残った実行を aborted にする。"""
+    """所有者が停止済みの running を aborted にする。
+
+    呼び出し側は、そのルートのスキャンロックを保持していること。running という状態だけでは
+    「所有プロセスが終了した」とは言えない（実行中かもしれない）。ロックを取れたことが、
+    以前の所有者が停止済みであることの根拠になる。
+    """
     with conn:
         cur = conn.execute(
             "UPDATE scan_runs SET status = 'aborted', finished_at = ?, "
@@ -84,12 +98,19 @@ def start_run(conn: sqlite3.Connection, root_id: int, root_path: str, now: str) 
 
 def finish_run(
     conn: sqlite3.Connection, scan_id: int, status: str, now: str, error_message: str | None = None
-) -> None:
+) -> bool:
+    """running の実行を終了状態にする。更新できたら True。
+
+    WHERE status = 'running' で、終了状態（completed / failed / aborted）の上書きを防ぐ。
+    ロックで直列化していても、状態遷移の不変条件は DB 側でも守る（多層防御）。
+    """
     with conn:
-        conn.execute(
-            "UPDATE scan_runs SET status = ?, finished_at = ?, error_message = ? WHERE id = ?",
+        cur = conn.execute(
+            "UPDATE scan_runs SET status = ?, finished_at = ?, error_message = ? "
+            "WHERE id = ? AND status = 'running'",
             (status, now, error_message, scan_id),
         )
+    return cur.rowcount == 1
 
 
 def insert_entries(conn: sqlite3.Connection, scan_id: int, entries: Iterable[FileObserved]) -> None:

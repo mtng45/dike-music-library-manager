@@ -49,6 +49,14 @@ start ─▶ running ─┬─ preflight NG ────────────
                   └─ プロセス終了（次回実行時に検出）─────────────────▶ aborted
 ```
 
+### 同時実行と running の扱い
+
+- 同じラベルのスキャンは、DB と同じディレクトリの `locks/scan-<sha256(label)>.lock` に対する
+  `fcntl.flock`（排他・非待機）で直列化する。取れなければ DB に何も書かず `ScanInProgressError`（CLI 終了コード 3）。
+- `running` という状態だけでは所有プロセスの停止を意味しない。ロックを取れたこと（= 以前の保持者が停止し、
+  OS がロックを解放した）を根拠に、残った `running` を `aborted` にする。
+- `finish_run` は `status = 'running'` の行だけを更新する。終了状態（completed / failed / aborted）は上書きしない。
+
 個々のサブディレクトリの読み取り失敗は `scan_errors` に記録し、スキャン自体は `completed` とする
 （部分的な権限エラーで全体を捨てないため）。ルート直下が読めない場合は内容を信頼できないので `failed`。
 

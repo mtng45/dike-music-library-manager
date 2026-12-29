@@ -7,9 +7,11 @@ completed 以外の実行結果は「比較に使わない」ことで、未接�
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
@@ -18,6 +20,7 @@ from pathlib import Path
 from dmlm.scanner.preflight import PreflightResult, check_root
 from dmlm.scanner.walker import DirIdentity, FileObserved, ScanErrorEvent, WalkEvent, walk
 from dmlm.storage import db
+from dmlm.storage.lock import LockHeldError, exclusive_lock
 
 BATCH_SIZE = 1000
 
@@ -25,6 +28,20 @@ Clock = Callable[[], str]
 Preflight = Callable[[Path], PreflightResult]
 # 第2引数は preflight が確認したルートの実体。walker はこれと照合してから走査する
 Walker = Callable[[str, DirIdentity | None], Iterable[WalkEvent]]
+
+
+class ScanInProgressError(RuntimeError):
+    """同じラベルのスキャンが別プロセス（または同一プロセス内の別接続）で実行中。"""
+
+
+def root_lock_path(conn: sqlite3.Connection, label: str) -> Path:
+    """ラベルごとのスキャンロックファイル。DB と同じローカルディレクトリに置く。
+
+    ファイル名にラベルを直接使わないのは、`/` や `..` を含むラベルでも
+    locks ディレクトリの外を指さないようにするため。
+    """
+    digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:32]
+    return db.database_dir(conn) / "locks" / f"scan-{digest}.lock"
 
 
 def utc_now() -> str:
@@ -74,6 +91,9 @@ def run_scan(
 
     clock / preflight / walker を注入可能にしているのは、時刻固定・未マウント再現・
     途中切断再現をテストで行うため（実ボリュームを抜き差しせずに検証できる）。
+
+    同じラベルのスキャンはプロセス間ロックで直列化する。ロックを取れなければ
+    ScanInProgressError を送出し、DB には何も書かない（実行記録も作らない）。
     """
     # 保存より先に絶対パスへ正規化する。相対パスのまま保存すると、別のカレント
     # ディレクトリから `--root Music` で走査した別ライブラリが同じ root_path になり、
@@ -81,14 +101,44 @@ def run_scan(
     # resolve() ではなく abspath() にするのは、利用者が指定した場所（リンク経由なら
     # リンク側のパス）をそのまま記録するため。リンク解決後の実体は preflight が扱う。
     root = Path(os.path.abspath(root))  # noqa: PTH100
+    with ExitStack() as stack:
+        # ロック取得だけを try で囲む。走査中に起きた別の LockHeldError を
+        # 「実行中」と取り違えないため
+        try:
+            stack.enter_context(exclusive_lock(root_lock_path(conn, label)))
+        except LockHeldError as exc:
+            raise ScanInProgressError(f"a scan for '{label}' is already running") from exc
+        return _run_locked(conn, label, root, clock=clock, preflight=preflight, walker=walker)
+    raise AssertionError("unreachable")  # pragma: no cover - mypy に戻り値の網羅を示す
+
+
+def _finish(
+    conn: sqlite3.Connection, scan_id: int, status: str, now: str, msg: str | None = None
+) -> None:
+    """running から終了状態へ遷移させる。遷移できなければ不変条件違反として送出する。"""
+    if not db.finish_run(conn, scan_id, status, now, msg):
+        raise RuntimeError(f"scan run #{scan_id} is no longer running; refusing to overwrite")
+
+
+def _run_locked(
+    conn: sqlite3.Connection,
+    label: str,
+    root: Path,
+    *,
+    clock: Clock,
+    preflight: Preflight,
+    walker: Walker,
+) -> ScanOutcome:
+    """ロック保持下でのスキャン本体。"""
     root_id = db.upsert_root(conn, label, str(root), clock())
+    # ロックを取れた = 同じラベルの以前の所有者は停止済み。残った running は孤児と確定できる
     db.abort_stale_runs(conn, root_id, clock())
     scan_id = db.start_run(conn, root_id, str(root), clock())
 
     pre = preflight(root)
     if not pre.ok:
         msg = "preflight failed: " + "; ".join(pre.problems)
-        db.finish_run(conn, scan_id, "failed", clock(), msg)
+        _finish(conn, scan_id, "failed", clock(), msg)
         return ScanOutcome(scan_id, "failed", 0, 0, msg)
 
     n_entries = n_errors = 0
@@ -105,6 +155,7 @@ def run_scan(
             if root_error is None:
                 root_error = next((e.message for e in errors if e.rel_path == ""), None)
     except Exception as exc:  # 予期しない失敗も必ず failed として記録してから再送出
+        # ここでは _finish を使わない: 遷移できなくても元の例外を隠さず送出したいため
         db.finish_run(conn, scan_id, "failed", clock(), f"{type(exc).__name__}: {exc}")
         raise
 
@@ -113,8 +164,8 @@ def run_scan(
     reason = _untrusted_reason(root_error, pre, post)
     if reason is not None:
         msg = f"scan not trusted: {reason}"
-        db.finish_run(conn, scan_id, "failed", clock(), msg)
+        _finish(conn, scan_id, "failed", clock(), msg)
         return ScanOutcome(scan_id, "failed", n_entries, n_errors, msg)
 
-    db.finish_run(conn, scan_id, "completed", clock())
+    _finish(conn, scan_id, "completed", clock())
     return ScanOutcome(scan_id, "completed", n_entries, n_errors, None)
