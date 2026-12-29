@@ -7,6 +7,7 @@ completed 以外の実行結果は「比較に使わない」ことで、未接�
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -74,6 +75,12 @@ def run_scan(
     clock / preflight / walker を注入可能にしているのは、時刻固定・未マウント再現・
     途中切断再現をテストで行うため（実ボリュームを抜き差しせずに検証できる）。
     """
+    # 保存より先に絶対パスへ正規化する。相対パスのまま保存すると、別のカレント
+    # ディレクトリから `--root Music` で走査した別ライブラリが同じ root_path になり、
+    # 過去のスナップショットがどこを指していたか分からなくなる。
+    # resolve() ではなく abspath() にするのは、利用者が指定した場所（リンク経由なら
+    # リンク側のパス）をそのまま記録するため。リンク解決後の実体は preflight が扱う。
+    root = Path(os.path.abspath(root))  # noqa: PTH100
     root_id = db.upsert_root(conn, label, str(root), clock())
     db.abort_stale_runs(conn, root_id, clock())
     scan_id = db.start_run(conn, root_id, str(root), clock())

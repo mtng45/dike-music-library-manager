@@ -64,3 +64,17 @@ def test_api_has_no_write_endpoints(db_path: Path) -> None:
     app = create_app(db_path)
     methods = {m for r in app.routes for m in getattr(r, "methods", set())}
     assert methods <= {"GET", "HEAD"}
+
+
+def test_cli_relative_root_is_recorded_as_absolute(
+    db_path: Path,
+    library: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(library.parent)
+    assert main(["--db", str(db_path), "scan", "--label", "ssd", "--root", library.name]) == 0
+    capsys.readouterr()
+    main(["--db", str(db_path), "summary", "--label", "ssd", "--json"])
+    root_path = json.loads(capsys.readouterr().out)["run"]["root_path"]
+    assert Path(root_path).is_absolute()

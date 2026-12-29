@@ -174,3 +174,42 @@ def test_root_replaced_during_walk_is_not_completed(
     assert out.status == "failed"
     assert out.message and "root changed during scan" in out.message
     assert db.latest_completed_run(conn, "ssd") is None
+
+
+# ---- 相対パスのルート（PR #1 レビュー指摘） ----------------------------------------
+
+
+def _recorded_paths(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    rows = conn.execute(
+        "SELECT t.path, r.root_path FROM scan_runs r JOIN roots t ON t.id = r.root_id ORDER BY r.id"
+    ).fetchall()
+    return [(row[0], row[1]) for row in rows]
+
+
+def test_relative_root_is_recorded_as_absolute(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """別のカレントディレクトリから `--root Music` で走査しても、記録が区別できること。"""
+    for name in ("mac-a", "mac-b"):
+        (tmp_path / name / "Music").mkdir(parents=True)
+
+    monkeypatch.chdir(tmp_path / "mac-a")
+    run_scan(conn, "lib-a", Path("Music"), clock=fixed_clock)
+    monkeypatch.chdir(tmp_path / "mac-b")
+    run_scan(conn, "lib-b", Path("Music"), clock=fixed_clock)
+
+    (a_path, a_run), (b_path, b_run) = _recorded_paths(conn)
+    assert Path(a_run).is_absolute() and Path(b_run).is_absolute()
+    assert a_run != b_run
+    assert (a_path, b_path) == (a_run, b_run)
+
+
+def test_relative_root_is_absolute_even_when_preflight_fails(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 失敗した実行も履歴として残るので、どこを見に行って失敗したのか分かる必要がある
+    monkeypatch.chdir(tmp_path)
+    out = run_scan(conn, "ssd", Path("missing/Music"), clock=fixed_clock)
+    assert out.status == "failed"
+    [(_, run_path)] = _recorded_paths(conn)
+    assert Path(run_path).is_absolute()
