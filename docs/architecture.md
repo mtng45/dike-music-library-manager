@@ -5,7 +5,7 @@
 ```
                  ┌──────────────────────────── backend (Python / dmlm) ───────────────────────────┐
  SSD (exFAT) ──▶ │ preflight ─▶ walker ──(WalkEvent 列)──▶ service ─▶ storage.db ─▶ SQLite (local) │
- NAS (SMB)   ──▶ │  マウント確認   scandir/lstat のみ       状態遷移管理      SQL 集約                     │
+ NAS (SMB)   ──▶ │  マウント確認   fd 基準の読み取り       状態遷移管理      SQL 集約                     │
                  │                                                     ▲                          │
                  │                                   cli (argparse) ───┤                          │
                  │                                   api (FastAPI, GET only, 127.0.0.1) ──────────┤
@@ -19,7 +19,7 @@
 | モジュール | 責務 | 副作用 |
 |---|---|---|
 | `scanner/rules.py` | 音源 / その他 / 除外 の分類 | なし（純粋関数） |
-| `scanner/walker.py` | ディレクトリ走査、イベント生成 | 読み取り I/O（`scandir`, `lstat`）のみ |
+| `scanner/walker.py` | ディレクトリ走査、イベント生成 | 読み取り I/O のみ（ディレクトリ fd を `O_NOFOLLOW` で開き、fd 基準で `scandir` / `fstatat`） |
 | `scanner/preflight.py` | マウント・同一ボリューム確認 | `stat` のみ |
 | `scanner/service.py` | スキャン実行の状態遷移 | DB 書き込み（ローカル） |
 | `storage/db.py` | SQL の集約、読み出しモデル | DB I/O |
