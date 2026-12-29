@@ -9,7 +9,7 @@ Notion 設計書「安全要件」を、実装上どう担保しているかの�
 | 途中失敗を消失と扱わない | 実行ごとのスナップショット。集計・比較は最新 `completed` のみ | `test_failed_scan_does_not_replace_last_completed` |
 | シンボリックリンクを辿らない | `follow_symlinks=False`、リンクは `symlink` として除外記録。ルート自体がリンクなら拒否 | `test_does_not_follow_symlinks`, `test_symlink_root_is_rejected` |
 | 隠しファイル・AppleDouble・#recycle を集計から除外 | `rules.py`。除外ディレクトリ配下は辿らない | `test_rules.py`, `test_does_not_descend_into_nas_system_dirs` |
-| SQLite を NAS に置かない | `validate_db_path` が `/Volumes` 配下とスキャン対象内を拒否 | `test_config.py`, `test_cli_rejects_db_inside_root` |
+| SQLite を NAS に置かない | `validate_db_path` が `/Volumes` 配下とスキャン対象内を拒否。DB パス・禁止プレフィックス・スキャン対象を `resolve()` した実パスで比較し、シンボリックリンク経由の回避を防ぐ。解決済みパスを返し、それで DB を開く | `test_config.py`（symlink ケース含む）, `test_cli_rejects_db_inside_root` |
 | ブラウザ経由の操作を防ぐ | API は GET のみ、127.0.0.1 固定、Host ヘッダ検証 | `test_api_has_no_write_endpoints`, `test_api_rejects_foreign_host` |
 | 個人データを公開しない | DB は `~/Library/Application Support/dmlm/`、`.gitignore` で DB・ログ・音源拡張子を除外 | — |
 | SQL インジェクション | 全クエリでプレースホルダ使用 | — |
