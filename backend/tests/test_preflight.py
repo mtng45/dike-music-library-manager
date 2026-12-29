@@ -42,3 +42,41 @@ def test_real_mount_is_accepted() -> None:
     # "/" は常にマウントポイントなので、require_mount 経路の正常系をここで確認する
     r = check_root(Path("/"), volumes_dir=Path("/"), require_mount=False)
     assert r.ok
+
+
+# ---- 中間ディレクトリのシンボリックリンク経由（PR #1 レビュー指摘） ---------------------
+
+
+def _stale_volume_via_link(tmp_path: Path) -> tuple[Path, Path]:
+    """~/ssd -> /Volumes/SSD で、SSD が外れて空ディレクトリだけ残った状態を再現する。"""
+    fake_volumes = tmp_path / "Volumes"
+    (fake_volumes / "SSD" / "Music").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "ssd").symlink_to(fake_volumes / "SSD", target_is_directory=True)
+    return home / "ssd" / "Music", fake_volumes
+
+
+def test_stale_volume_reached_via_intermediate_symlink_is_rejected(tmp_path: Path) -> None:
+    root, fake_volumes = _stale_volume_via_link(tmp_path)
+    r = check_root(root, volumes_dir=fake_volumes)
+    assert not r.ok
+    assert any("not mounted" in p for p in r.problems)
+    assert r.mount_point == (fake_volumes / "SSD").resolve()
+
+
+def test_returned_root_is_resolved_location(library: Path, tmp_path: Path) -> None:
+    # 中間リンクは許可するが、walker には検査済みの実パスを渡す
+    (tmp_path / "alias").symlink_to(library.parent, target_is_directory=True)
+    r = check_root(tmp_path / "alias" / library.name)
+    assert r.ok
+    assert r.root == library.resolve()
+
+
+def test_root_symlink_is_still_rejected_even_if_target_is_mounted(tmp_path: Path) -> None:
+    # 解決後の実体が正常でも、ルート自体がリンクなら明示的に拒否する方針は維持する
+    link = tmp_path / "root-link"
+    link.symlink_to(Path("/"), target_is_directory=True)
+    r = check_root(link, volumes_dir=Path("/"), require_mount=False)
+    assert not r.ok
+    assert any("symlink" in p for p in r.problems)

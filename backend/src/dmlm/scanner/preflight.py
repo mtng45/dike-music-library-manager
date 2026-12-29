@@ -39,16 +39,25 @@ def check_root(
 
     require_mount=None のときは /Volumes 配下かどうかで自動判定する。
     テストではマウントを再現できないため、volumes_dir を差し替えて検証する。
+
+    パスは2段階で扱う:
+    - given（未解決）: 「ルート自体がシンボリックリンクなら拒否」の判定にだけ使う。
+      resolve() 後はリンクでなくなるので、この判定は解決前でないとできない。
+    - real（解決済み）: マウント判定・存在確認・返り値に使う。未解決のままだと
+      `~/ssd -> /Volumes/SSD` 経由の指定が /Volumes 配下と判定されずマウント確認を
+      素通りし、未接続時の空ディレクトリが「0件の completed」になってしまう。
+    返り値の root は real なので、walker は検査済みの実体を走査する。
     """
-    # resolve() はシンボリックリンクを解決してしまうので使わず、absolute で正規化だけ行う
-    root = Path(os.path.abspath(root))  # noqa: PTH100
-    mount = mount_point_for(root, volumes_dir)
+    given = Path(os.path.abspath(root))  # noqa: PTH100
+    real = given.resolve(strict=False)
+    volumes_real = volumes_dir.resolve(strict=False)
+    mount = mount_point_for(real, volumes_real)
     must_mount = (mount is not None) if require_mount is None else require_mount
     problems: list[str] = []
 
-    if root.is_symlink():
+    if given.is_symlink():
         problems.append("root is a symlink; refusing to follow")
-    elif not root.is_dir():
+    elif not real.is_dir():
         problems.append("root does not exist or is not a directory")
 
     if must_mount:
@@ -56,7 +65,7 @@ def check_root(
             problems.append("root is not under a mount point")
         elif not os.path.ismount(mount):
             problems.append(f"{mount} is not mounted (stale directory?)")
-        elif not problems and os.stat(root).st_dev != os.stat(mount).st_dev:  # noqa: PTH116
+        elif not problems and os.stat(real).st_dev != os.stat(mount).st_dev:  # noqa: PTH116
             problems.append("root is not on the expected volume")
 
-    return PreflightResult(ok=not problems, root=root, mount_point=mount, problems=tuple(problems))
+    return PreflightResult(ok=not problems, root=real, mount_point=mount, problems=tuple(problems))

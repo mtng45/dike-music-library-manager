@@ -113,3 +113,22 @@ def test_batches_larger_than_batch_size(
         (lib / f"{i:02}.mp3").write_bytes(b"1")
     out = run_scan(conn, "ssd", lib, clock=fixed_clock)
     assert out.entries == 10
+
+
+def test_stale_volume_via_symlink_never_becomes_completed_empty_scan(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """未接続 SSD の空ディレクトリをリンク経由で指定しても、0件の completed を作らない。"""
+    fake_volumes = tmp_path / "Volumes"
+    (fake_volumes / "SSD" / "Music").mkdir(parents=True)
+    (tmp_path / "ssd").symlink_to(fake_volumes / "SSD", target_is_directory=True)
+
+    out = run_scan(
+        conn,
+        "ssd",
+        tmp_path / "ssd" / "Music",
+        clock=fixed_clock,
+        preflight=lambda r: check_root(r, volumes_dir=fake_volumes),
+    )
+    assert out.status == "failed"
+    assert db.latest_completed_run(conn, "ssd") is None
