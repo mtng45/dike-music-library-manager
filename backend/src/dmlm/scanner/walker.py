@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -190,7 +190,7 @@ def _enter(stack: list[_Frame], fd: int, rel_dir: str) -> Iterator[WalkEvent]:
     yield from events
 
 
-def walk(root: str, expected: DirIdentity | None = None) -> Iterator[WalkEvent]:
+def walk(root: str, expected: DirIdentity | None = None) -> Generator[WalkEvent, None, None]:
     """root 配下を深さ優先・名前順で走査する。
 
     - 再帰ではなく明示スタックを使う: 深い階層で RecursionError にならないように

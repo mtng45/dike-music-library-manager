@@ -37,7 +37,8 @@ addopts = "-ra --strict-markers"
 strict = true
 python_version = "3.12"
 mypy_path = "src"
-packages = ["dmlm"]
+# tests も型検査する。対象外だと、テストが公開 API を型に反して使っていても検出できない
+files = ["src", "tests"]
 
 [tool.ruff]
 line-length = 100

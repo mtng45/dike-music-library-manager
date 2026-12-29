@@ -91,7 +91,8 @@ def test_api_handles_concurrent_requests(db_path: Path, library: Path) -> None:
     client = _client(db_path)
 
     def call(path: str) -> int:
-        return client.get(path).status_code
+        # TestClient の型情報が不完全で status_code が Any になるため、int に確定させる
+        return int(client.get(path).status_code)
 
     paths = ["/api/roots/ssd/summary", "/api/runs"] * 100
     with client, ThreadPoolExecutor(max_workers=16) as pool:
