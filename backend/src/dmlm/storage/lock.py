@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import fcntl
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -22,8 +22,12 @@ class LockHeldError(RuntimeError):
 
 
 @contextmanager
-def exclusive_lock(path: Path) -> Iterator[None]:
+def exclusive_lock(path: Path) -> Generator[None, None, None]:
     """path の排他ロックを待たずに取得する。取れなければ LockHeldError。
+
+    戻り値の型を Iterator ではなく Generator にしている理由: @contextmanager は内部で
+    ジェネレータの throw()/close() を使って with ブロック内の例外を伝えるため、
+    Iterator 注釈は不正確として typeshed で非推奨になった。
 
     待たない（LOCK_NB）のは、スキャンは数分かかりうるため、2つ目の CLI を黙って
     待たせるより「実行中」とすぐ伝えるほうが利用者に分かりやすいから。
