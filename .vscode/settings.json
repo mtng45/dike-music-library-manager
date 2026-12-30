@@ -14,6 +14,11 @@
   // 型の正本は CI の mypy strict。Pylance を strict にすると starlette の TestClient など
   // 外部ライブラリの型情報不足で大量に誤検知するため、エディタは standard に留める
   "python.analysis.typeCheckingMode": "standard",
+  // 非推奨 API は既定だと「ヒント」（薄い点線）で見落としやすいため、警告に格上げする。
+  // 例: @contextmanager の戻り値を Iterator で注釈する書き方（typeshed で非推奨）
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportDeprecated": "warning"
+  },
   "[python]": {
     "editor.defaultFormatter": "charliermarsh.ruff",
     "editor.formatOnSave": true,
