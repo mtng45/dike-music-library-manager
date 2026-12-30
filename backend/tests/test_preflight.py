@@ -93,3 +93,17 @@ def test_identity_is_recorded_for_valid_root(library: Path) -> None:
 
 def test_identity_is_none_when_preflight_fails(tmp_path: Path) -> None:
     assert check_root(tmp_path / "missing").identity is None
+
+
+# ---- 確認の途中でボリュームが消える（PR #1 Copilot 指摘 #2） ------------------------
+
+
+def test_volume_vanishing_mid_preflight_is_reported_not_raised(
+    vanishing_volume: tuple[Path, Path],
+) -> None:
+    volumes, root = vanishing_volume
+    r = check_root(root, volumes_dir=volumes)
+
+    assert not r.ok
+    assert r.identity is None
+    assert any(p.startswith("root inspection failed") for p in r.problems)

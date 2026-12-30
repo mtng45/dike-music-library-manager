@@ -213,3 +213,48 @@ def test_relative_root_is_absolute_even_when_preflight_fails(
     assert out.status == "failed"
     [(_, run_path)] = _recorded_paths(conn)
     assert Path(run_path).is_absolute()
+
+
+# ---- preflight の例外で running を残さない（PR #1 Copilot 指摘 #2） -------------------
+
+
+def _run_statuses(conn: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in conn.execute("SELECT status FROM scan_runs ORDER BY id")]
+
+
+def test_volume_vanishing_mid_preflight_fails_the_run(
+    conn: sqlite3.Connection, vanishing_volume: tuple[Path, Path]
+) -> None:
+    volumes, root = vanishing_volume
+    out = run_scan(
+        conn,
+        "ssd",
+        root,
+        clock=fixed_clock,
+        preflight=lambda r: check_root(r, volumes_dir=volumes),
+    )
+
+    assert out.status == "failed"
+    assert out.message and "root inspection failed" in out.message
+    assert _run_statuses(conn) == ["failed"]
+
+
+@pytest.mark.parametrize("failing_call", [1, 2], ids=["開始時の preflight", "終了時の preflight"])
+def test_unexpected_preflight_error_marks_run_failed_and_reraises(
+    conn: sqlite3.Connection, library: Path, failing_call: int
+) -> None:
+    calls = 0
+
+    def exploding_preflight(root: Path) -> PreflightResult:
+        nonlocal calls
+        calls += 1
+        if calls == failing_call:
+            raise RuntimeError("boom in preflight")
+        return check_root(root)
+
+    with pytest.raises(RuntimeError, match="boom in preflight"):
+        run_scan(conn, "ssd", library, clock=fixed_clock, preflight=exploding_preflight)
+
+    (status, msg) = conn.execute("SELECT status, error_message FROM scan_runs").fetchone()
+    assert status == "failed"
+    assert "boom in preflight" in msg

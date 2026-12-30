@@ -59,18 +59,25 @@ def check_root(
     must_mount = (mount is not None) if require_mount is None else require_mount
     problems: list[str] = []
 
-    if given.is_symlink():
-        problems.append("root is a symlink; refusing to follow")
-    elif not real.is_dir():
-        problems.append("root does not exist or is not a directory")
+    # 確認の途中でボリュームが外れると stat 系が OSError（EIO 等）を投げうる。
+    # 例外を漏らすと呼び出し側の実行記録が running のまま残るため、確認失敗として返す。
+    # Python 3.12 の Path.is_dir()/is_symlink() は ENOENT 等以外を送出するので、st_dev 比較
+    # だけでなく確認全体を囲む。
+    try:
+        if given.is_symlink():
+            problems.append("root is a symlink; refusing to follow")
+        elif not real.is_dir():
+            problems.append("root does not exist or is not a directory")
 
-    if must_mount:
-        if mount is None:
-            problems.append("root is not under a mount point")
-        elif not os.path.ismount(mount):
-            problems.append(f"{mount} is not mounted (stale directory?)")
-        elif not problems and os.stat(real).st_dev != os.stat(mount).st_dev:  # noqa: PTH116
-            problems.append("root is not on the expected volume")
+        if must_mount:
+            if mount is None:
+                problems.append("root is not under a mount point")
+            elif not os.path.ismount(mount):
+                problems.append(f"{mount} is not mounted (stale directory?)")
+            elif not problems and os.stat(real).st_dev != os.stat(mount).st_dev:  # noqa: PTH116
+                problems.append("root is not on the expected volume")
+    except OSError as exc:
+        problems.append(f"root inspection failed: {exc.strerror or exc}")
 
     identity: DirIdentity | None = None
     if not problems:

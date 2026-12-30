@@ -134,7 +134,26 @@ def _run_locked(
     # ロックを取れた = 同じラベルの以前の所有者は停止済み。残った running は孤児と確定できる
     db.abort_stale_runs(conn, root_id, clock())
     scan_id = db.start_run(conn, root_id, str(root), clock())
+    try:
+        return _scan(conn, scan_id, root, clock=clock, preflight=preflight, walker=walker)
+    except Exception as exc:
+        # preflight・走査・記録のどこで想定外の失敗が起きても running のまま残さない。
+        # 以前は走査部分だけを囲んでいたため、preflight の例外で running が残っていた。
+        # ここでは _finish を使わない: 遷移できなくても元の例外を隠さず送出したいため
+        db.finish_run(conn, scan_id, "failed", clock(), f"{type(exc).__name__}: {exc}")
+        raise
 
+
+def _scan(
+    conn: sqlite3.Connection,
+    scan_id: int,
+    root: Path,
+    *,
+    clock: Clock,
+    preflight: Preflight,
+    walker: Walker,
+) -> ScanOutcome:
+    """実行記録（running）作成後の本体。例外は呼び出し側が failed として記録する。"""
     pre = preflight(root)
     if not pre.ok:
         msg = "preflight failed: " + "; ".join(pre.problems)
@@ -143,21 +162,16 @@ def _run_locked(
 
     n_entries = n_errors = 0
     root_error: str | None = None
-    try:
-        for batch in _batched(walker(str(pre.root), pre.identity), BATCH_SIZE):
-            files = [e for e in batch if isinstance(e, FileObserved)]
-            errors = [e for e in batch if isinstance(e, ScanErrorEvent)]
-            db.insert_entries(conn, scan_id, files)
-            db.insert_errors(conn, scan_id, errors)
-            n_entries += len(files)
-            n_errors += len(errors)
-            # ルート直下が読めない・照合に失敗した = 中身を何も信頼できないので完了扱いにしない
-            if root_error is None:
-                root_error = next((e.message for e in errors if e.rel_path == ""), None)
-    except Exception as exc:  # 予期しない失敗も必ず failed として記録してから再送出
-        # ここでは _finish を使わない: 遷移できなくても元の例外を隠さず送出したいため
-        db.finish_run(conn, scan_id, "failed", clock(), f"{type(exc).__name__}: {exc}")
-        raise
+    for batch in _batched(walker(str(pre.root), pre.identity), BATCH_SIZE):
+        files = [e for e in batch if isinstance(e, FileObserved)]
+        errors = [e for e in batch if isinstance(e, ScanErrorEvent)]
+        db.insert_entries(conn, scan_id, files)
+        db.insert_errors(conn, scan_id, errors)
+        n_entries += len(files)
+        n_errors += len(errors)
+        # ルート直下が読めない・照合に失敗した = 中身を何も信頼できないので完了扱いにしない
+        if root_error is None:
+            root_error = next((e.message for e in errors if e.rel_path == ""), None)
 
     # 走査中にボリュームが外れた・ルートが差し替えられた可能性があるため、終了時にも確認する
     post = preflight(root)
