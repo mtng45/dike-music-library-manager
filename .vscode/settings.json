@@ -1,0 +1,36 @@
+{
+  // backend は uv が作る backend/.venv で動く。未指定だと Pylance がシステムの Python を使い、
+  // fastapi 等を「解決できない」と誤検知するため、ワークスペースで固定する。
+  // 注意: 一度でも手動でインタープリタを選んでいると、そちらが優先される。
+  "python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/bin/python",
+
+  // テストエクスプローラーから pytest を実行できるようにする。
+  // cwd を backend にするのは、pyproject.toml の [tool.pytest.ini_options] を読ませるため。
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.cwd": "${workspaceFolder}/backend",
+  "python.testing.pytestArgs": ["tests"],
+
+  // 型の正本は CI の mypy strict。Pylance を strict にすると starlette の TestClient など
+  // 外部ライブラリの型情報不足で大量に誤検知するため、エディタは standard に留める
+  "python.analysis.typeCheckingMode": "standard",
+  // 非推奨 API は既定だと「ヒント」（薄い点線）で見落としやすいため、警告に格上げする。
+  // 例: @contextmanager の戻り値を Iterator で注釈する書き方（typeshed で非推奨）
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportDeprecated": "warning"
+  },
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.organizeImports.ruff": "explicit"
+    }
+  },
+
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/.pytest_cache": true,
+    "**/.mypy_cache": true,
+    "**/.ruff_cache": true
+  }
+}
